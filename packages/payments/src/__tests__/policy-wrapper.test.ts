@@ -4,6 +4,7 @@ import { encodePaymentRequiredHeader } from '@x402/core/http';
 import {
   wrapBaseFetchWithBeforePayment,
   wrapBaseFetchWithPolicy,
+  type BeforePaymentContext,
 } from '../policy-wrapper';
 import { createPaymentTracker } from '../payment-tracker';
 import { createInMemoryPaymentStorage } from '../in-memory-payment-storage';
@@ -20,6 +21,7 @@ const buildPaymentRequiredHeader = (details: {
   payTo: string;
   network?: string;
   alternates?: Array<{ price: string; payTo: string; network?: string }>;
+  extensions?: Record<string, unknown>;
 }) => {
   const requirement = (candidate: {
     price: string;
@@ -47,6 +49,7 @@ const buildPaymentRequiredHeader = (details: {
       requirement(details),
       ...(details.alternates ?? []).map(requirement),
     ],
+    ...(details.extensions ? { extensions: details.extensions } : {}),
   });
 };
 
@@ -262,9 +265,70 @@ describe('wrapBaseFetchWithPolicy', () => {
             payTo: '0x222',
             amount: '2000000',
           }),
+          paymentRequired: expect.objectContaining({
+            x402Version: 2,
+            resource: expect.objectContaining({ url: 'https://example.com' }),
+          }),
           signal: expect.any(AbortSignal),
         },
       ]);
+    });
+
+    it('passes the full decoded 402, including extensions, to the check', async () => {
+      const extensions = {
+        'example-extension': { info: { note: 'decoded 402 extension' } },
+      };
+      const extendedChallenge = () =>
+        new Response(null, {
+          status: 402,
+          headers: {
+            'PAYMENT-REQUIRED': buildPaymentRequiredHeader({
+              price: '1',
+              payTo: '0x111',
+              alternates: [{ price: '2', payTo: '0x222' }],
+              extensions,
+            }),
+          },
+        });
+
+      const seenByPolicy: BeforePaymentContext[] = [];
+      const policyFetch = wrapBaseFetchWithPolicy(
+        async () => extendedChallenge(),
+        policyGroups,
+        paymentTracker,
+        rateLimiter,
+        {
+          paymentRequirementSelector: requirements => requirements[1],
+          beforePayment: async context => {
+            seenByPolicy.push(context);
+            return { allowed: true };
+          },
+        }
+      );
+      expect((await policyFetch('https://example.com/paid')).status).toBe(402);
+
+      const seenByCheckOnly: BeforePaymentContext[] = [];
+      const checkOnlyFetch = wrapBaseFetchWithBeforePayment(
+        async () => extendedChallenge(),
+        async context => {
+          seenByCheckOnly.push(context);
+          return { allowed: true };
+        },
+        { paymentRequirementSelector: requirements => requirements[1] }
+      );
+      expect((await checkOnlyFetch('https://example.com/paid')).status).toBe(
+        402
+      );
+
+      for (const seen of [seenByPolicy, seenByCheckOnly]) {
+        expect(seen).toHaveLength(1);
+        const context = seen[0];
+        expect(context.paymentRequired.extensions).toEqual(extensions);
+        expect(context.paymentRequired.accepts).toHaveLength(2);
+        // The selected requirement is the one from the decoded 402.
+        expect(context.requirement).toBe(context.paymentRequired.accepts[1]);
+        expect(context.requirement.payTo).toBe('0x222');
+      }
     });
 
     it('blocks with a policy violation before any reservation', async () => {

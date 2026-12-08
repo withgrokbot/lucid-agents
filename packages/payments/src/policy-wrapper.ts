@@ -4,17 +4,19 @@ import type {
   PaymentTracker,
 } from '@lucid-agents/types/payments';
 import { decodePaymentRequiredHeader } from '@x402/core/http';
-import type { PaymentRequirements } from '@x402/core/types';
+import type { PaymentRequired, PaymentRequirements } from '@x402/core/types';
 import { evaluatePolicyGroups, findMostSpecificOutgoingLimit } from './policy';
 
 const MAX_OUTSTANDING_ATTEMPTS = 10_000;
 const ATTEMPT_TTL_MS = 5 * 60 * 1_000;
 
-/** What a before-payment check sees: the request and the requirement about to be paid. */
+/** What a before-payment check sees: the request, the requirement about to be paid and the full decoded 402. */
 export type BeforePaymentContext = {
   url: string;
   method: string;
   requirement: PaymentRequirements;
+  /** The full decoded 402 (`accepts`, `resource`, `extensions`), as decoded from the `PAYMENT-REQUIRED` header. */
+  paymentRequired: PaymentRequired;
   /** The caller's abort signal, so a check can stop when the request is cancelled. */
   signal?: AbortSignal;
 };
@@ -78,6 +80,7 @@ function extractPaymentInfo(
 ):
   | (Pick<PaymentInfo, 'amount' | 'recipientAddress'> & {
       requirement: PaymentRequirements;
+      paymentRequired: PaymentRequired;
     })
   | undefined {
   const header = response.headers.get('PAYMENT-REQUIRED');
@@ -92,7 +95,12 @@ function extractPaymentInfo(
     if (!requirement) return undefined;
     const amount = BigInt(requirement.amount);
     if (amount < 0n || !requirement.payTo?.trim()) return undefined;
-    return { amount, recipientAddress: requirement.payTo, requirement };
+    return {
+      amount,
+      recipientAddress: requirement.payTo,
+      requirement,
+      paymentRequired: required,
+    };
   } catch {
     return undefined;
   }
@@ -239,6 +247,7 @@ export function wrapBaseFetchWithBeforePayment(
       url: getUrlString(request),
       method: request.method,
       requirement: paymentInfo.requirement,
+      paymentRequired: paymentInfo.paymentRequired,
       signal: request.signal,
     });
     return blocked ?? response;
@@ -478,6 +487,7 @@ export function wrapBaseFetchWithPolicy(
           url: urlString,
           method: request.method,
           requirement: paymentInfo.requirement,
+          paymentRequired: paymentInfo.paymentRequired,
           signal: request.signal,
         });
         if (blocked) return blocked;

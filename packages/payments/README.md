@@ -413,7 +413,8 @@ rate counter beside its atomic storage reservations.
 `beforePayment` is an optional async check that runs for each outgoing 402,
 after the policy groups allow it and before any reservation or signature. A
 payment the groups reject never reaches the check. It receives the request URL,
-method, the selected requirement and the caller's abort `signal`. It blocks with
+method, the selected requirement, the full decoded 402 (`paymentRequired`, which
+includes `accepts`, `resource` and `extensions`) and the caller's abort `signal`. It blocks with
 a `policy_violation` 403 when it returns `allowed: false` or throws, so a check
 that should fail open must catch its own errors. It is off when unset, and it
 also applies when the runtime has a wallet but no payments tracker.
